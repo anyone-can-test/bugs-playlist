@@ -17,29 +17,13 @@ import { chromium } from 'playwright';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rankTrackCandidates } from './track-matching.mjs';
 
 const BUGS_LIBRARY_URL = 'https://music.bugs.co.kr/user/library/myalbum/list';
 const BUGS_SEARCH_URL = 'https://music.bugs.co.kr/search/integrated';
 const MBC_INDEX_URL = 'https://miniweb.imbc.com/Music/Index';
 const MBC_BASE_URL = 'https://miniweb.imbc.com';
 const DEFAULT_PROGRAM = { code: 'RAMFM300', name: '배철수 음악캠프' };
-
-function normalize(value) {
-  return String(value ?? '')
-    .normalize('NFKD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLocaleLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/[^a-z0-9가-힣]+/g, ' ')
-    .trim()
-    .replace(/\s+/g, ' ');
-}
-
-function normalizeArtist(value) {
-  return normalize(String(value ?? '')
-    .replace(/^\s*ost\s*[/|-]\s*/i, '')
-    .replace(/\b(feat(?:uring)?\.?|ft\.?|with)\b.*$/i, ''));
-}
 
 function validateDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value ?? '')) {
@@ -157,7 +141,6 @@ export async function createPlaylist(page, title, { dryRun = false } = {}) {
 }
 
 async function findBugsTrack(page, song, { dryRun = false } = {}) {
-  const artist = normalizeArtist(song.artist);
   const query = [song.title, song.artist.replace(/^\s*ost\s*[/|-]\s*/i, '')]
     .filter(Boolean).join(' ');
   const url = new URL(BUGS_SEARCH_URL);
@@ -167,29 +150,23 @@ async function findBugsTrack(page, song, { dryRun = false } = {}) {
     elements.map((row, index) => {
       const checkbox = row.querySelector('input[type="checkbox"]');
       if (!checkbox) return null;
-      const label = checkbox.getAttribute('aria-label')
-        || checkbox.getAttribute('title')
-        || [...(checkbox.labels ?? [])].map(item => item.innerText.trim()).join(' ')
-        || '';
-      return { index, label, text: row.innerText.trim() };
+      const title = row.querySelector('.title a')?.textContent.trim() ?? '';
+      const artistLinks = [...row.querySelectorAll('.artist a')]
+        .filter(link => !link.classList.contains('more'));
+      const artist = artistLinks.map(link => link.getAttribute('title')?.trim()
+        || link.textContent.trim()).filter(Boolean).join(', ');
+      const album = row.querySelector('.album')?.textContent.trim() ?? '';
+      return { index, title, artist, album };
     }).filter(Boolean),
   );
-  const titleKey = normalize(song.title);
-  const candidates = rows.map(row => {
-    const labelKey = normalize(row.label);
-    const rowKey = normalize(row.text);
-    const titleMatch = labelKey === titleKey ? 3
-      : labelKey.includes(titleKey) || rowKey.includes(titleKey) ? 2 : 0;
-    const artistMatch = !artist || rowKey.includes(artist) ? 2 : 0;
-    return { ...row, score: titleMatch + artistMatch };
-  }).filter(row => row.score >= 4);
+  const candidates = rankTrackCandidates(song, rows);
 
   if (candidates.length === 0) {
     return { status: 'not-found', song };
   }
-  // MBC는 녹음/리마스터 버전을 구분하지 않으므로 Bugs 상위 검색 결과를 우선합니다.
+  // 제목이 정확히 일치하는 원곡을 먼저, 리마스터 표기만 다른 곡을 다음으로 선택합니다.
   const selected = candidates[0];
-  if (dryRun) return { status: 'dry-run', song, selected: selected.label };
+  if (dryRun) return { status: 'dry-run', song, selected: selected.title };
   const row = page.locator('table tr').nth(selected.index);
   await row.getByRole('link', { name: '내 앨범에 담기', exact: true }).click();
   const playlist = page.getByRole('link', { name: song.playlistTitle, exact: true });

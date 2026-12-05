@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Create a Bugs Music playlist with Playwright",
   "scripts": {
+    "test": "node --test track-matching.test.mjs",
     "start": "node bugs-playlist.mjs",
     "preview": "node bugs-playlist.mjs --config bugs-playlist.config.example.json --dry-run"
   },
