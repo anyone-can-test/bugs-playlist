@@ -15,6 +15,7 @@
  */
 import { chromium } from 'playwright';
 import { readFile } from 'node:fs/promises';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rankTrackCandidates } from './track-matching.mjs';
@@ -24,6 +25,32 @@ const BUGS_SEARCH_URL = 'https://music.bugs.co.kr/search/integrated';
 const MBC_INDEX_URL = 'https://miniweb.imbc.com/Music/Index';
 const MBC_BASE_URL = 'https://miniweb.imbc.com';
 const DEFAULT_PROGRAM = { code: 'RAMFM300', name: '배철수 음악캠프' };
+
+let logPath;
+function logEvent(event) {
+  if (!logPath) {
+    const directory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'logs');
+    mkdirSync(directory, { recursive: true });
+    logPath = path.join(directory, `run-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}.jsonl`);
+    console.log('로그 파일: ' + logPath);
+  }
+  const entry = { timestamp: new Date().toISOString(), ...event };
+  appendFileSync(logPath, JSON.stringify(entry) + '\n');
+  console.log(JSON.stringify(entry));
+}
+
+async function processTrack(page, song, options) {
+  logEvent({ status: 'searching', song });
+  try {
+    const result = await findBugsTrack(page, song, options);
+    logEvent(result);
+    return result;
+  } catch (error) {
+    logEvent({ status: 'error', song, message: error.message,
+      note: '처리가 중단되었습니다. 담기 요청 후 오류라면 실제 저장 여부를 확인하세요.' });
+    throw error;
+  }
+}
 
 function validateDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value ?? '')) {
@@ -140,7 +167,7 @@ export async function createPlaylist(page, title, { dryRun = false } = {}) {
   }
 }
 
-async function findBugsTrack(page, song, { dryRun = false } = {}) {
+export async function findBugsTrack(page, song, { dryRun = false } = {}) {
   const query = [song.title, song.artist.replace(/^\s*ost\s*[/|-]\s*/i, '')]
     .filter(Boolean).join(' ');
   const url = new URL(BUGS_SEARCH_URL);
@@ -156,7 +183,9 @@ async function findBugsTrack(page, song, { dryRun = false } = {}) {
       const artist = artistLinks.map(link => link.getAttribute('title')?.trim()
         || link.textContent.trim()).filter(Boolean).join(', ');
       const album = row.querySelector('.album')?.textContent.trim() ?? '';
-      return { index, title, artist, album };
+      const href = row.querySelector('.title a')?.getAttribute('href') ?? '';
+      const trackId = href.match(/\/track\/(\d+)/)?.[1];
+      return { index, title, artist, album, trackId };
     }).filter(Boolean),
   );
   const candidates = rankTrackCandidates(song, rows);
@@ -167,21 +196,38 @@ async function findBugsTrack(page, song, { dryRun = false } = {}) {
   // 제목이 정확히 일치하는 원곡을 먼저, 리마스터 표기만 다른 곡을 다음으로 선택합니다.
   const selected = candidates[0];
   if (dryRun) return { status: 'dry-run', song, selected: selected.title };
+  if (!selected.trackId || !song.playlistUrl) {
+    return { status: 'not-added', song, selected, reason: '저장 여부 검증에 필요한 곡 ID 또는 플레이리스트 URL이 없습니다.' };
+  }
   const row = page.locator('table tr').nth(selected.index);
   await row.getByRole('link', { name: '내 앨범에 담기', exact: true }).click();
   const playlist = page.getByRole('link', { name: song.playlistTitle, exact: true });
   await playlist.waitFor({ state: 'visible', timeout: 10_000 });
   await playlist.click();
-  return { status: 'added', song, alternatives: candidates.length };
+  try {
+    await playlist.waitFor({ state: 'hidden', timeout: 15_000 });
+    await page.goto(song.playlistUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(trackId => [...document.querySelectorAll('table .title a')]
+      .some(link => link.getAttribute('href')?.match(/\/track\/(\d+)/)?.[1] === trackId),
+    selected.trackId, { timeout: 15_000 });
+    return { status: 'added', song, selected, alternatives: candidates.length,
+      message: '플레이리스트에 곡이 담겨 있음을 확인했습니다.' };
+  } catch (error) {
+    return { status: 'unconfirmed', song, selected,
+      message: '담기 요청 후 저장 여부를 확인하지 못했습니다. 플레이리스트를 확인하세요.',
+      error: error.message };
+  }
 }
 
-async function addBroadcastTracks(page, broadcast, playlistTitle, { dryRun = false } = {}) {
+async function addBroadcastTracks(page, broadcast, playlistTitle, { dryRun = false, playlistUrl } = {}) {
   const results = [];
   for (const track of broadcast.tracks) {
-    results.push(await findBugsTrack(page, { ...track, playlistTitle }, { dryRun }));
+    results.push(await processTrack(page, { ...track, date: broadcast.date, playlistTitle, playlistUrl }, { dryRun }));
   }
   return {
     added: results.filter(result => result.status === 'added').length,
+    unconfirmed: results.filter(result => result.status === 'unconfirmed').map(result => result.song),
+    notAdded: results.filter(result => result.status === 'not-added').map(result => result.song),
     notFound: results.filter(result => result.status === 'not-found').map(result => result.song),
   };
 }
@@ -200,13 +246,14 @@ async function createRangePlaylist(page, broadcasts, title, { dryRun = false } =
   }
   const playlist = await createPlaylist(page, title);
   if (playlist.status === 'exists') {
+    logEvent({ status: 'skipped-existing', title, url: playlist.url });
     return { status: 'skipped-existing', title, url: playlist.url };
   }
   const results = [];
   for (const track of tracks) {
     results.push({
       date: track.date,
-      ...(await findBugsTrack(page, { ...track, playlistTitle: title }, { dryRun })),
+      ...(await processTrack(page, { ...track, playlistTitle: title, playlistUrl: playlist.url }, { dryRun })),
     });
   }
   return {
@@ -215,6 +262,8 @@ async function createRangePlaylist(page, broadcasts, title, { dryRun = false } =
     to: broadcasts.at(-1)?.date ?? null,
     added: results.filter(result => result.status === 'added').length,
     total: tracks.length,
+    unconfirmed: results.filter(result => result.status === 'unconfirmed').map(result => result.song),
+    notAdded: results.filter(result => result.status === 'not-added').map(result => result.song),
     notFound: results.filter(result => result.status === 'not-found')
       .map(result => ({ date: result.date, ...result.song })),
   };
@@ -230,10 +279,11 @@ async function createDailyPlaylists(page, broadcasts, programName, { dryRun = fa
     }
     const playlist = await createPlaylist(page, title);
     if (playlist.status === 'exists') {
+      logEvent({ date: broadcast.date, title, status: 'skipped-existing', url: playlist.url });
       summary.push({ date: broadcast.date, title, status: 'skipped-existing', url: playlist.url });
       continue;
     }
-    const results = await addBroadcastTracks(page, broadcast, title);
+    const results = await addBroadcastTracks(page, broadcast, title, { playlistUrl: playlist.url });
     summary.push({
       date: broadcast.date,
       title,
@@ -242,6 +292,8 @@ async function createDailyPlaylists(page, broadcasts, programName, { dryRun = fa
       added: results.added,
       total: broadcast.tracks.length,
       notFound: results.notFound,
+      unconfirmed: results.unconfirmed,
+      notAdded: results.notAdded,
     });
   }
   return summary;
@@ -409,5 +461,9 @@ async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+  logEvent({ status: 'started' });
+  main().then(() => logEvent({ status: 'completed' })).catch(error => {
+    logEvent({ status: 'failed', message: error.message });
+    process.exitCode = 1;
+  });
 }

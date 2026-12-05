@@ -2,6 +2,7 @@ node_modules/
 .bugs-profile/
 playwright-report/
 test-results/
+logs/
 
 # Personal run settings (use the committed .example.json as a template)
 bugs-playlist.config.json
