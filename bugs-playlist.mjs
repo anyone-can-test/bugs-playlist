@@ -374,10 +374,11 @@ export async function loadRunOptions(cliOptions) {
     if (typeof chosenProgram.programCode !== 'string' || !chosenProgram.programCode.trim()) {
       throw new Error('programs.json 항목에 programCode가 없습니다: ' + chosenProgram.name);
     }
-    if (!explicitCode) options.programCode = chosenProgram.programCode;
-    if (explicitCode && options.programCode !== chosenProgram.programCode) {
-      throw new Error(`프로그램 이름과 코드가 일치하지 않습니다: ${selector} (${chosenProgram.programCode}), 지정 코드 ${options.programCode}`);
+    if (cliOptions.programCode !== null && options.programCode !== chosenProgram.programCode) {
+      throw new Error(`프로그램 이름과 코드가 일치하지 않습니다: ${selector} (${chosenProgram.programCode}), 명령행 --program-code ${options.programCode}. --program-code를 제거하거나 ${chosenProgram.programCode}로 변경하세요.`);
     }
+    // Registered names also take precedence over stale codes in config-only runs.
+    options.programCode = chosenProgram.programCode;
     if (!explicitName) options.programName = chosenProgram.name;
     options.program = chosenProgram.id;
   } else if (explicitName && !explicitCode) {

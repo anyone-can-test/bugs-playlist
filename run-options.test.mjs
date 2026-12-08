@@ -56,6 +56,26 @@ test('defaults and config-only selection continue to work', async () => {
   assert.equal((await resolve([], { programCode: 'RAMFM300', programName: '배철수 음악캠프' })).programCode, 'RAMFM300');
 });
 
+test('configured Yoon Sang name overrides a leftover Baechul code', async () => {
+  for (const config of [
+    { programName: '윤상', programCode: 'RAMFM300' },
+    { program: '윤상', programCode: 'RAMFM300' },
+  ]) {
+    const result = await resolve([], config);
+    assert.equal(result.programCode, 'FM4U000001070');
+    assert.equal(result.program, 'today-morning-yoon');
+  }
+});
+
+test('CLI code conflicting with configured name explains how to fix the command', async () => {
+  await assert.rejects(resolve(['--program-code', 'RAMFM300'], { programName: '윤상' }), /명령행 --program-code RAMFM300.*제거하거나 FM4U000001070/);
+});
+
+test('config-only custom name and code remain supported', async () => {
+  const result = await resolve([], { programName: 'Custom Radio', programCode: 'CUSTOM123' });
+  assert.equal(result.programCode, 'CUSTOM123');
+});
+
 test('custom names with explicit codes remain supported', async () => {
   const result = await resolve(['--program-name', 'Custom Radio', '--program-code', 'CUSTOM123']);
   assert.equal(result.programCode, 'CUSTOM123');

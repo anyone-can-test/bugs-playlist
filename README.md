@@ -28,7 +28,7 @@ npm run preview
 
 ## 프로그램과 방송일 지정
 
-등록된 프로그램은 `--program 윤상` 또는 `--program-name "윤상"`처럼 이름·별칭으로 선택할 수 있습니다. 명령행의 프로그램 선택은 설정 파일의 `program`, `programName`, `programCode`보다 우선합니다. 이름과 코드를 함께 명시했는데 서로 다른 등록 프로그램을 가리키면 오류로 중단합니다. 시작 시 콘솔과 로그의 `run-options`에 실제 수집할 `programName`과 `programCode`를 표시합니다.
+등록된 프로그램은 `--program 윤상` 또는 `--program-name "윤상"`처럼 이름·별칭으로 선택할 수 있습니다. 명령행의 프로그램 선택은 설정 파일의 `program`, `programName`, `programCode`보다 우선합니다. 설정 파일만 사용할 때도 등록된 이름·별칭에 해당하는 코드를 사용하며, 예제에서 남은 다른 `programCode`는 덮어씁니다. 명령행에서 `--program-code`를 직접 지정했고 선택한 등록 프로그램과 다르면 오류로 중단합니다. 시작 시 콘솔과 로그의 `run-options`에 실제 수집할 `programName`과 `programCode`를 표시합니다.
 
 프로그램 코드는 MBC 공식 선곡표 페이지 URL의 `progCode` 값입니다. 프로그램 이름은 날짜별 플레이리스트 제목에 사용됩니다.
 
