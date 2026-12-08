@@ -285,7 +285,7 @@ async function createDailyPlaylists(page, broadcasts, programName, { dryRun = fa
   return summary;
 }
 
-function parseArgs(args) {
+export function parseArgs(args) {
   const positional = [];
   const options = { configPath: null, dryRun: null, execute: false, date: null, from: null, to: null, playlistTitle: null, program: null, programCode: null, programName: null };
   for (let i = 0; i < args.length; i += 1) {
@@ -309,7 +309,7 @@ function parseArgs(args) {
   return { positional, options };
 }
 
-async function loadRunOptions(cliOptions) {
+export async function loadRunOptions(cliOptions) {
   let config = {};
   if (cliOptions.configPath) {
     const configFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), cliOptions.configPath);
@@ -352,18 +352,34 @@ async function loadRunOptions(cliOptions) {
         .some(alias => String(alias ?? '').trim().toLocaleLowerCase() === key),
     ) ?? null;
   };
-  const chosenProgram = options.program ? lookup(options.program) : lookup(options.programName);
-  if (options.program && !chosenProgram) {
-    throw new Error('등록되지 않은 프로그램입니다. programs.json의 id, 이름 또는 별칭을 사용하세요: ' + options.program);
+  // A CLI program selector replaces the configured program as a whole,
+  // including its code. A stale config code must not select another broadcast.
+  const cliSelector = cliOptions.program ?? cliOptions.programName;
+  const selector = cliSelector ?? config.program ?? config.programName;
+  const chosenProgram = selector !== undefined && selector !== null
+    ? lookup(selector) : null;
+  const cliNamedProgram = cliOptions.programName !== null ? lookup(cliOptions.programName) : null;
+  if (cliOptions.program !== null && chosenProgram && cliNamedProgram
+    && chosenProgram.id !== cliNamedProgram.id) {
+    throw new Error('--program과 --program-name이 서로 다른 프로그램을 지정합니다.');
   }
-  const explicitCode = Object.hasOwn(config, 'programCode') || cliOptions.programCode !== null;
-  const explicitName = Object.hasOwn(config, 'programName') || cliOptions.programName !== null;
+  const explicitCode = cliOptions.programCode !== null
+    || (cliSelector === null && Object.hasOwn(config, 'programCode'));
+  const explicitName = cliOptions.programName !== null
+    || (cliSelector === null && Object.hasOwn(config, 'programName'));
+  if ((cliOptions.program !== null || (cliSelector === null && config.program)) && !chosenProgram) {
+    throw new Error('등록되지 않은 프로그램입니다. programs.json의 id, 이름 또는 별칭을 사용하세요: ' + selector);
+  }
   if (chosenProgram) {
     if (typeof chosenProgram.programCode !== 'string' || !chosenProgram.programCode.trim()) {
       throw new Error('programs.json 항목에 programCode가 없습니다: ' + chosenProgram.name);
     }
     if (!explicitCode) options.programCode = chosenProgram.programCode;
-    if (options.program && !explicitName) options.programName = chosenProgram.name;
+    if (explicitCode && options.programCode !== chosenProgram.programCode) {
+      throw new Error(`프로그램 이름과 코드가 일치하지 않습니다: ${selector} (${chosenProgram.programCode}), 지정 코드 ${options.programCode}`);
+    }
+    if (!explicitName) options.programName = chosenProgram.name;
+    options.program = chosenProgram.id;
   } else if (explicitName && !explicitCode) {
     throw new Error('등록되지 않은 programName입니다. programs.json에 프로그램을 추가하거나 programCode를 지정하세요: ' + options.programName);
   }
@@ -387,6 +403,9 @@ async function main() {
   }
   const options = await loadRunOptions(cliOptions);
   console.log(options.dryRun ? '실행 모드: 미리보기 (Bugs 변경 없음)' : '실행 모드: 실제 반영');
+  logEvent({ status: 'run-options', programName: options.programName,
+    programCode: options.programCode, date: options.date, from: options.from, to: options.to,
+    playlistTitle: options.playlistTitle, dryRun: options.dryRun });
   const dateMode = options.date !== undefined || options.from !== undefined || options.to !== undefined;
   if (dateMode && positional.length) {
     throw new Error('날짜 옵션과 플레이리스트 제목은 함께 사용할 수 없습니다.');
