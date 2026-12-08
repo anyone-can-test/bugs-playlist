@@ -18,10 +18,11 @@ import { readFile } from 'node:fs/promises';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rankTrackCandidates } from './track-matching.mjs';
+import { rankTrackCandidates, trackRejectionReason } from './track-matching.mjs';
+import { readTrackRows, openTrackSearch, playlistContainsTrack } from './bugs-search.mjs';
 
 const BUGS_LIBRARY_URL = 'https://music.bugs.co.kr/user/library/myalbum/list';
-const BUGS_SEARCH_URL = 'https://music.bugs.co.kr/search/integrated';
+const BUGS_SEARCH_URL = 'https://music.bugs.co.kr/search/track';
 const MBC_INDEX_URL = 'https://miniweb.imbc.com/Music/Index';
 const MBC_BASE_URL = 'https://miniweb.imbc.com';
 const DEFAULT_PROGRAM = { code: 'RAMFM300', name: '배철수 음악캠프' };
@@ -172,26 +173,13 @@ export async function findBugsTrack(page, song, { dryRun = false } = {}) {
     .filter(Boolean).join(' ');
   const url = new URL(BUGS_SEARCH_URL);
   url.searchParams.set('q', query);
-  await page.goto(url.href, { waitUntil: 'domcontentloaded' });
-  const rows = await page.locator('table tr').evaluateAll(elements =>
-    elements.map((row, index) => {
-      const checkbox = row.querySelector('input[type="checkbox"]');
-      if (!checkbox) return null;
-      const title = row.querySelector('.title a')?.textContent.trim() ?? '';
-      const artistLinks = [...row.querySelectorAll('.artist a')]
-        .filter(link => !link.classList.contains('more'));
-      const artist = artistLinks.map(link => link.getAttribute('title')?.trim()
-        || link.textContent.trim()).filter(Boolean).join(', ');
-      const album = row.querySelector('.album')?.textContent.trim() ?? '';
-      const href = row.querySelector('.title a')?.getAttribute('href') ?? '';
-      const trackId = href.match(/\/track\/(\d+)/)?.[1];
-      return { index, title, artist, album, trackId };
-    }).filter(Boolean),
-  );
+  await openTrackSearch(page, url.href);
+  const rows = await page.locator('table.trackList tr[trackid]').evaluateAll(readTrackRows);
   const candidates = rankTrackCandidates(song, rows);
 
   if (candidates.length === 0) {
-    return { status: 'not-found', song };
+    return { status: 'not-found', song, query, searchUrl: url.href, resultCount: rows.length,
+      candidates: rows.slice(0, 10).map(row => ({ ...row, reason: trackRejectionReason(song, row) })) };
   }
   // 제목이 정확히 일치하는 원곡을 먼저, 리마스터 표기만 다른 곡을 다음으로 선택합니다.
   const selected = candidates[0];
@@ -199,7 +187,7 @@ export async function findBugsTrack(page, song, { dryRun = false } = {}) {
   if (!selected.trackId || !song.playlistUrl) {
     return { status: 'not-added', song, selected, reason: '저장 여부 검증에 필요한 곡 ID 또는 플레이리스트 URL이 없습니다.' };
   }
-  const row = page.locator('table tr').nth(selected.index);
+  const row = page.locator('table.trackList tr[trackid]').nth(selected.index);
   await row.getByRole('link', { name: '내 앨범에 담기', exact: true }).click();
   const playlist = page.getByRole('link', { name: song.playlistTitle, exact: true });
   await playlist.waitFor({ state: 'visible', timeout: 10_000 });
@@ -207,9 +195,7 @@ export async function findBugsTrack(page, song, { dryRun = false } = {}) {
   try {
     await playlist.waitFor({ state: 'hidden', timeout: 15_000 });
     await page.goto(song.playlistUrl, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(trackId => [...document.querySelectorAll('table .title a')]
-      .some(link => link.getAttribute('href')?.match(/\/track\/(\d+)/)?.[1] === trackId),
-    selected.trackId, { timeout: 15_000 });
+    await page.waitForFunction(playlistContainsTrack, selected.trackId, { timeout: 15_000 });
     return { status: 'added', song, selected, alternatives: candidates.length,
       message: '플레이리스트에 곡이 담겨 있음을 확인했습니다.' };
   } catch (error) {

@@ -8,7 +8,8 @@ const song = { title: 'Dancing Queen', artist: 'ABBA', playlistTitle: 'Test',
 function mockPage({ rows, verificationFails = false }) {
   const calls = [];
   const page = {
-    goto: async url => calls.push(['goto', url]),
+    goto: async url => { calls.push(['goto', url]); },
+    isClosed: () => false,
     locator: () => ({
       evaluateAll: async () => rows,
       nth: () => ({ getByRole: () => ({ click: async () => calls.push(['open-menu']) }) }),
@@ -18,6 +19,7 @@ function mockPage({ rows, verificationFails = false }) {
       click: async () => calls.push(['submit']),
     }),
     waitForFunction: async (fn, id) => {
+      if (id === undefined) return;
       calls.push(['verify', id]);
       if (verificationFails) throw new Error('timeout');
     },
@@ -51,4 +53,14 @@ test('dry run never submits', async () => {
   const { page, calls } = mockPage({ rows: [candidate] });
   assert.equal((await findBugsTrack(page, song, { dryRun: true })).status, 'dry-run');
   assert.equal(calls.some(([action]) => action === 'submit'), false);
+});
+
+test('not-found logs the actual candidate and rejection reason', async () => {
+  const { page } = mockPage({ rows: [{ ...candidate, artist: 'Someone Else' }] });
+  const result = await findBugsTrack(page, song);
+  assert.equal(result.status, 'not-found');
+  assert.equal(result.resultCount, 1);
+  assert.equal(result.candidates[0].reason, 'artist-mismatch');
+  assert.equal(result.candidates[0].artist, 'Someone Else');
+  assert.match(result.searchUrl, /\/search\/track\?/);
 });

@@ -5,6 +5,26 @@ import { rankTrackCandidates } from './track-matching.mjs';
 const song = { title: 'Dancing Queen', artist: 'ABBA' };
 const track = (overrides = {}) => ({ ...song, album: 'Arrival', ...overrides });
 
+test('matches Bugs Korean spellings for the reported broadcast tracks', () => {
+  for (const [title, requested, actual] of [
+    ['PALE BLUE EYES', 'OST / THE VELVET UNDERGROUND', 'The Velvet Underground(벨벳 언더그라운드)'],
+    ['SHE', 'OST / ELVIS COSTELLO', 'Elvis Costello(엘비스 코스텔로)'],
+    ['QUIZAS, QUIZAS, QUIZAS (PERHAPS, PERHAPS, PERHAPS)', 'NAT KING COLE', 'Nat King Cole(냇 킹 콜)'],
+    ['SOMEWHERE ONLY WE KNOW', 'KEANE', 'Keane(킨)'],
+    ['WALK LIKE AN EGYPTIAN', 'BANGLES', 'The Bangles(뱅글스)'],
+  ]) {
+    assert.equal(rankTrackCandidates({ title, artist: requested }, [{ title, artist: actual }]).length, 1);
+  }
+});
+
+test('Korean spelling handling never ignores cover or featured artist credits', () => {
+  for (const artist of ['Keane(커버)', 'Keane(킨), Other', 'Keane (Tribute)', 'Keane feat. Other']) {
+    assert.deepEqual(rankTrackCandidates({ title: 'Somewhere Only We Know', artist: 'Keane' }, [
+      { title: 'Somewhere Only We Know', artist },
+    ]), []);
+  }
+});
+
 test('matches separate title and artist fields, never other row text', () => {
   assert.deepEqual(rankTrackCandidates(song, [
     track({ title: 'Dancing Queen Medley' }),
